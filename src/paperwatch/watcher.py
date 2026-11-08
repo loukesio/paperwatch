@@ -11,6 +11,7 @@ from pathlib import Path
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
+from paperwatch import history
 from paperwatch.config import Config
 from paperwatch.core import process
 
@@ -50,9 +51,20 @@ def wait_until_stable(path: Path, interval: float = 1.0, checks: int = 2, timeou
     return False
 
 
+def split_folder(folder) -> tuple[Path, bool]:
+    """"~/Projects/**" -> (~/Projects, True): a trailing "**" means include all sub-folders."""
+    folder = Path(folder).expanduser()
+    if folder.name == "**":
+        return folder.parent, True
+    return folder, False
+
+
 class _Handler(FileSystemEventHandler):
-    def __init__(self, q: "queue.Queue[Path]"):
+    def __init__(self, q: "queue.Queue[Path]", new_files_only: bool = False):
         self.q = q
+        # In recursive (project) folders, ignore "modified" events: a PDF that LaTeX,
+        # R Markdown or a plotting script rewrites in place is not a new download.
+        self.new_files_only = new_files_only
 
     def _push(self, p: str):
         path = Path(p)
@@ -68,7 +80,7 @@ class _Handler(FileSystemEventHandler):
             self._push(event.dest_path)
 
     def on_modified(self, event):  # some systems only report the final write
-        if not event.is_directory:
+        if not event.is_directory and not self.new_files_only:
             self._push(event.src_path)
 
 
@@ -94,7 +106,7 @@ class Watcher:
         try:
             if not wait_until_stable(path):
                 return
-            res = process(path, self.cfg, dry_run=self.dry_run)
+            res = process(path, self.cfg, dry_run=self.dry_run, batch=history.new_batch("watch"))
             if res.renamed:
                 verb = "would rename" if self.dry_run else "renamed"
                 log.info("%s %s -> %s", verb, path.name, res.target.name)
@@ -118,8 +130,8 @@ class Watcher:
     def run(self):
         observer = Observer()
         watched = 0
-        for folder in self.cfg.folders:
-            folder = Path(folder).expanduser()
+        for entry in self.cfg.folders:
+            folder, recursive = split_folder(entry)
             if not folder.is_dir():
                 log.warning("folder does not exist, skipping: %s", folder)
                 continue
@@ -131,8 +143,9 @@ class Watcher:
                     "access under System Settings > Privacy & Security > Files and Folders "
                     "(or Full Disk Access).", folder)
                 continue
-            observer.schedule(_Handler(self.q), str(folder), recursive=False)
-            log.info("watching %s", folder)
+            observer.schedule(_Handler(self.q, new_files_only=recursive), str(folder),
+                              recursive=recursive)
+            log.info("watching %s%s", folder, " and all sub-folders" if recursive else "")
             watched += 1
         if not watched:
             raise SystemExit("nothing to watch")

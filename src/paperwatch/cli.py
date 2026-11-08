@@ -8,7 +8,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from paperwatch import __version__, config, service
+from paperwatch import __version__, config, history, service
 from paperwatch.core import process
 
 log = logging.getLogger("paperwatch")
@@ -62,8 +62,9 @@ def cmd_rename(args) -> int:
             log.warning("not found: %s", p)
 
     failures = 0
+    batch = history.new_batch("rename")
     for f in files:
-        res = process(f, cfg, dry_run=args.dry_run)
+        res = process(f, cfg, dry_run=args.dry_run, batch=batch)
         if res.renamed:
             arrow = "would rename" if args.dry_run else "renamed"
             log.info("%s: %s\n   -> %s", arrow, f.name, res.target.name)
@@ -72,7 +73,28 @@ def cmd_rename(args) -> int:
         else:
             failures += 1
             log.info("skipped %s: %s", f.name, res.reason)
+    if not args.dry_run and any(True for b, _ in history.batches() if b == batch):
+        log.info("undo this run with: paperwatch undo")
     return 1 if failures and len(files) == failures else 0
+
+
+def cmd_undo(args) -> int:
+    if args.list:
+        todo = history.batches()
+        if not todo:
+            print("nothing to undo")
+        for b, entries in todo[-args.limit:]:
+            print(f"{b}  ({len(entries)} file{'s' if len(entries) != 1 else ''}, {entries[0]['time']})")
+        return 0
+    try:
+        batch, results = history.undo(args.batch, dry_run=args.dry_run)
+    except LookupError as e:
+        log.info(str(e))
+        return 1
+    for new, old, status in results:
+        log.info("%s: %s\n   -> %s", status, Path(new).name, Path(old).name)
+    log.info("%s batch %s", "would undo" if args.dry_run else "undid", batch)
+    return 0
 
 
 def cmd_watch(args) -> int:
@@ -139,6 +161,13 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--log-file", help="also log to this file")
     naming_opts(w)
     w.set_defaults(func=cmd_watch)
+
+    un = sub.add_parser("undo", help="put back the names from the last rename (or a chosen batch)")
+    un.add_argument("--list", action="store_true", help="list renames that can be undone")
+    un.add_argument("--batch", help="undo this batch instead of the most recent one")
+    un.add_argument("--limit", type=int, default=20, help="how many batches --list shows")
+    un.add_argument("-n", "--dry-run", action="store_true", help="show what would happen")
+    un.set_defaults(func=cmd_undo)
 
     i = sub.add_parser("install", help="run the watcher in the background at every login")
     i.set_defaults(func=cmd_install)

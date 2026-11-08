@@ -10,6 +10,12 @@ from paperwatch.lookup import Paper, _crossref_to_paper
 from paperwatch.naming import build_name, clean_text, unique_path
 
 
+@pytest.fixture(autouse=True)
+def _private_history(tmp_path, monkeypatch):
+    """Never write to the user's real rename history while testing."""
+    monkeypatch.setenv("PAPERWATCH_HISTORY", str(tmp_path / "history.jsonl"))
+
+
 # ---------------------------------------------------------------- identifiers
 @pytest.mark.parametrize("text,expected", [
     ("https://doi.org/10.1038/s41586-020-2649-2", "10.1038/s41586-020-2649-2"),
@@ -325,3 +331,150 @@ def test_exclude_loaded_from_config(tmp_path):
     f = tmp_path / "c.toml"
     f.write_text('exclude = ["*.Rcheck", "_book"]\n')
     assert config.load(f).exclude == ["*.Rcheck", "_book"]
+
+
+# ---------------------------------------------------------------- recursive watching
+def test_split_folder():
+    from paperwatch.watcher import split_folder
+    assert split_folder("/x/Projects/**") == (Path("/x/Projects"), True)
+    assert split_folder("/x/Downloads") == (Path("/x/Downloads"), False)
+
+
+def test_recursive_handler_ignores_rewrites():
+    import queue
+    from types import SimpleNamespace
+    from paperwatch.watcher import _Handler
+    q = queue.Queue()
+    h = _Handler(q, new_files_only=True)
+    h.on_modified(SimpleNamespace(is_directory=False, src_path="/p/manuscript.pdf"))
+    assert q.empty()
+    h.on_created(SimpleNamespace(is_directory=False, src_path="/p/new_paper.pdf"))
+    h.on_moved(SimpleNamespace(is_directory=False, src_path="/p/x.crdownload", dest_path="/p/dl.pdf"))
+    assert [q.get(), q.get()] == [Path("/p/new_paper.pdf"), Path("/p/dl.pdf")]
+
+
+def test_watcher_picks_up_paper_in_subfolder(tmp_path, monkeypatch):
+    """End to end with a real observer: a PDF saved two levels deep gets processed."""
+    import threading, time as _t
+    from paperwatch import watcher
+    seen = []
+    monkeypatch.setattr(watcher, "process", lambda p, cfg, dry_run=False, batch=None: seen.append(p) or core.Result(source=p))
+    monkeypatch.setattr(watcher, "wait_until_stable", lambda p, **k: True)
+    (tmp_path / "proj" / "refs").mkdir(parents=True)
+    w = watcher.Watcher(Config(folders=[tmp_path / "**"]))
+    threading.Thread(target=w.run, daemon=True).start()
+    _t.sleep(1.0)
+    _make_pdf(tmp_path / "proj" / "refs" / "new.pdf", {})
+    for _ in range(50):
+        if seen:
+            break
+        _t.sleep(0.1)
+    assert seen and seen[0].name == "new.pdf"
+
+
+# ---------------------------------------------------------------- cleaner names
+from paperwatch.naming import tidy_dashes
+
+
+@pytest.mark.parametrize("raw,clean", [
+    ("Population‐level gene expression", "Population-level gene expression"),
+    ("Torres‐Rodríguez", "Torres-Rodríguez"),
+    ("WISH-R– a fast and efficient tool", "WISH-R - a fast and efficient tool"),
+    ("design of cis -regulatory variants and of cis- regulatory sequences",
+     "design of cis-regulatory variants and of cis-regulatory sequences"),
+    ("cis- and trans-regulatory variation", "cis- and trans-regulatory variation"),
+    ("predator–prey networks", "predator-prey networks"),
+    ("Bacteria in Milk — A Review", "Bacteria in Milk - A Review"),
+    ("temperatures of -5 degrees", "temperatures of -5 degrees"),
+    ("functional\n   cis\n   -regulatory variants and of\n   cis-\n   regulatory sequences",
+     "functional\n   cis-regulatory variants and of\n   cis-regulatory sequences"),
+])
+def test_tidy_dashes(raw, clean):
+    assert tidy_dashes(raw) == clean
+
+
+# ---------------------------------------------------------------- supplements
+from paperwatch.identify import looks_like_supplement
+
+
+def test_supplement_detection():
+    assert looks_like_supplement("Supplementary Information for\nMutualism-enhancing mutations ...")
+    assert looks_like_supplement("Nature Ecology & Evolution\nSupplementary Materials\nTitle")
+    assert looks_like_supplement("nature ecology & evolution\nhttps://doi.org/10.1038/x\nArticle\nMutualism\n"
+                                 "In the format provided by the \nauthors and unedited\n")
+    assert not looks_like_supplement("Mutualism-enhancing mutations dominate early adaptation\nAbstract\n"
+                                     "We study... " + "x " * 200 + "Supplementary information is available")
+
+
+def test_supplement_gets_suffix(tmp_path, monkeypatch):
+    from paperwatch.identify import Identifiers
+    pdf = _make_pdf(tmp_path / "venkataram_supp.pdf", {})
+    monkeypatch.setattr(core, "identify", lambda p: Identifiers(doi="10.1000/x", source="pdf metadata", supplement=True))
+    monkeypatch.setattr(core, "lookup", lambda *a, **k: Paper(title="Mutualism", authors=["Venkataram"], year="2023"))
+    res = core.process(pdf, Config())
+    assert res.target.name == "Venkataram_2023_Mutualism_SI.pdf"
+
+
+# ---------------------------------------------------------------- duplicates
+def _dup_setup(tmp_path, monkeypatch):
+    existing = _make_pdf(tmp_path / "Deng_2023_iCREPCP.pdf", {})
+    new = _make_pdf(tmp_path / "iCREPCR_small.pdf", {"/doi": "10.1000/x"})
+    monkeypatch.setattr(core, "lookup", lambda *a, **k: Paper(title="iCREPCP", authors=["Deng"], year="2023"))
+    return existing, new
+
+
+def test_duplicate_skipped_by_default(tmp_path, monkeypatch):
+    existing, new = _dup_setup(tmp_path, monkeypatch)
+    res = core.process(new, Config())
+    assert not res.renamed and res.duplicate_of == existing and "duplicate" in res.reason
+    assert new.exists() and existing.exists()
+
+
+def test_duplicate_keep_and_move(tmp_path, monkeypatch):
+    existing, new = _dup_setup(tmp_path, monkeypatch)
+    assert core.process(new, Config(duplicates="keep"), dry_run=True).target.name == "Deng_2023_iCREPCP (2).pdf"
+    res = core.process(new, Config(duplicates="move"))
+    assert res.target == tmp_path / "duplicates" / "Deng_2023_iCREPCP.pdf" and res.target.exists()
+    assert existing.exists()
+
+
+def test_already_named_is_not_a_duplicate(tmp_path, monkeypatch):
+    pdf = _make_pdf(tmp_path / "Deng_2023_iCREPCP.pdf", {"/doi": "10.1000/x"})
+    monkeypatch.setattr(core, "lookup", lambda *a, **k: Paper(title="iCREPCP", authors=["Deng"], year="2023"))
+    res = core.process(pdf, Config())
+    assert res.target == pdf and res.duplicate_of is None
+
+
+# ---------------------------------------------------------------- undo
+from paperwatch import cli, history
+
+
+def test_undo_restores_last_run(tmp_path, monkeypatch):
+    a = _make_pdf(tmp_path / "s41586.pdf", {"/doi": "10.1000/a"})
+    b = _make_pdf(tmp_path / "download.pdf", {"/doi": "10.1000/b"})
+    titles = {"10.1000/a": "Paper A", "10.1000/b": "Paper B"}
+    monkeypatch.setattr(core, "lookup", lambda doi=None, *a_, **k: Paper(title=titles[doi], authors=["X"], year="2020"))
+    assert cli.main(["rename", str(tmp_path)]) == 0
+    assert (tmp_path / "X_2020_Paper A.pdf").exists() and not a.exists()
+    assert len(history.batches()) == 1 and len(history.batches()[0][1]) == 2
+
+    assert cli.main(["undo", "-n"]) == 0 and not a.exists()        # dry run changes nothing
+    assert cli.main(["undo"]) == 0
+    assert a.exists() and b.exists() and not (tmp_path / "X_2020_Paper A.pdf").exists()
+    assert history.batches() == [] and cli.main(["undo"]) == 1       # nothing left to undo
+
+
+def test_undo_never_overwrites(tmp_path, monkeypatch):
+    a = _make_pdf(tmp_path / "old.pdf", {"/doi": "10.1000/a"})
+    monkeypatch.setattr(core, "lookup", lambda *a_, **k: Paper(title="T", authors=["X"], year="2020"))
+    core.process(a, Config(), batch="b1")
+    _make_pdf(tmp_path / "old.pdf", {})                             # someone reused the old name
+    _, results = history.undo()
+    assert results[0][2].startswith("old name is taken") and (tmp_path / "X_2020_T.pdf").exists()
+
+
+def test_dry_run_writes_no_history(tmp_path, monkeypatch):
+    a = _make_pdf(tmp_path / "old.pdf", {"/doi": "10.1000/a"})
+    monkeypatch.setattr(core, "lookup", lambda *a_, **k: Paper(title="T", authors=["X"], year="2020"))
+    core.process(a, Config(), dry_run=True)
+    assert history.batches() == []

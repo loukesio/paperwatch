@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from paperwatch import history
 from paperwatch.config import Config
 from paperwatch.identify import Identifiers, author_in_text, identify, title_in_text
 from paperwatch.lookup import NotFound, Paper, lookup
@@ -23,6 +24,7 @@ class Result:
     target: Optional[Path] = None
     paper: Optional[Paper] = None
     reason: str = ""
+    duplicate_of: Optional[Path] = None
 
     @property
     def renamed(self) -> bool:
@@ -53,7 +55,8 @@ def excluded(path: Path, cfg: Config) -> str:
     return ""
 
 
-def process(path: Path, cfg: Config, dry_run: bool = False) -> Result:
+def process(path: Path, cfg: Config, dry_run: bool = False,
+            batch: Optional[str] = None) -> Result:
     res = Result(source=path)
     why = excluded(path, cfg)
     if why:
@@ -100,21 +103,43 @@ def process(path: Path, cfg: Config, dry_run: bool = False) -> Result:
         return res
     res.paper = paper
 
-    stem = build_name(paper, cfg.template, cfg.max_length, cfg.ascii_only, cfg.space)
+    suffix = cfg.supplement_suffix if ids.supplement else ""
+    stem = build_name(paper, cfg.template, cfg.max_length - len(suffix), cfg.ascii_only, cfg.space)
     if not stem:
         res.reason = "empty file name"
         return res
+    stem += suffix
 
     folder = cfg.move_to or path.parent
-    target = unique_path(folder / f"{stem}.pdf", current=path)
+    wanted = folder / f"{stem}.pdf"
+    if wanted.exists() and not _same(wanted, path):
+        # The file name is built from the metadata, so this is the same paper again.
+        res.duplicate_of = wanted
+        if cfg.duplicates == "skip":
+            res.reason = f"duplicate: this paper is already here as {wanted.name!r}"
+            return res
+        if cfg.duplicates == "move":
+            folder = folder / "duplicates"
+            wanted = folder / f"{stem}.pdf"
+    target = unique_path(wanted, current=path)
     res.target = target
     if target == path or dry_run:
         return res
 
     folder.mkdir(parents=True, exist_ok=True)
     shutil.move(str(path), str(target))
+    try:
+        history.record(path, target, batch or history.new_batch("rename"))
+    except OSError as e:  # never fail a rename because the history could not be written
+        log.warning("could not write rename history: %s", e)
     return res
 
+
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
 
 def _verified_text_lookup(path: Path, ids: Identifiers, cfg: Config) -> Paper:
     """Try each DOI / arXiv ID found in the page text and keep the first whose title is

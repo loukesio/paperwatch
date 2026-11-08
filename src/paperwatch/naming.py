@@ -21,10 +21,27 @@ _WINDOWS_RESERVED = {
 }
 
 
+_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+
+
+def tidy_dashes(s: str) -> str:
+    """Normalise the dashes and stray spaces that Crossref titles often contain.
+
+    "Population\u2010level" -> "Population-level", "WISH-R\u2013 a tool" -> "WISH-R - a tool",
+    "cis -regulatory" / "cis- regulatory" -> "cis-regulatory" (but "cis- and trans-" stays).
+    """
+    s = re.sub(rf"(\S)[\u2013\u2014]\s", r"\1 - ", s)     # dash used as a separator
+    s = re.sub(rf"[{_DASHES}]", "-", s)
+    s = re.sub(r"([a-z])\s+-([a-z])", r"\1-\2", s)
+    s = re.sub(r"([a-z])-\s+(?!(?:and|or|nor|to|vs|versus)\b)([a-z])", r"\1-\2", s)
+    return s
+
+
 def clean_text(s: str, ascii_only: bool = False) -> str:
     s = re.sub(r"<[^>]+>", "", s or "")  # Crossref titles may contain <i>, <sub>, mathml...
     s = html.unescape(s)
     s = unicodedata.normalize("NFC", s)
+    s = tidy_dashes(s)
     if ascii_only:
         s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
     s = s.replace(":", " -").replace("/", "-")

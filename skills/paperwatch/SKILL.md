@@ -49,6 +49,9 @@ Default: `{author}_{year}_{title}`. Example: `-t "{year} - {authors} - {title}"`
 Existing files are never overwritten (a duplicate becomes `name (2).pdf`), and PDFs that are not
 papers are skipped, so it is safe to run on mixed folders.
 
+To put names back: `paperwatch undo` (last run), `paperwatch undo --list`,
+`paperwatch undo --batch <id>`, `-n` to preview.
+
 ## 3. Background watcher
 
 | task | command |
@@ -62,8 +65,8 @@ Use only one of `brew services` and `paperwatch install`, never both. Check whic
 `brew services list` before changing anything.
 
 Settings live in a TOML file; `paperwatch config --show` prints its path and contents. Keys:
-`folders` (list of watched folders, default `["~/Downloads"]`), `template`, `space`, `max_length`,
-`ascii_only`, `title_search`, `move_to`, `email`, `exclude` (glob patterns to leave alone).
+`folders` (list of watched folders, default `["~/Downloads"]`; end one with `/**` to include sub-folders), `template`, `space`, `max_length`,
+`ascii_only`, `title_search`, `move_to`, `email`, `exclude` (glob patterns to leave alone), `duplicates` (`skip`/`keep`/`move`), `supplement_suffix`.
 An empty `.paperwatchignore` file protects a folder and its sub-folders (use it for the
 user's own manuscripts, theses and build outputs). Edit the file, then restart the service
 (`brew services restart paperwatch`, or run `paperwatch install` again).

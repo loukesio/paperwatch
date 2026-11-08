@@ -66,11 +66,14 @@ class Config:
     title_search: bool = True  # fall back to a title search when no DOI/arXiv ID is found
     move_to: Optional[Path] = None  # optionally move renamed papers into this folder
     exclude: list[str] = field(default_factory=list)  # glob patterns of paths to leave alone
+    duplicates: str = "skip"  # paper already in the folder: "skip", "keep" ("name (2).pdf") or "move"
+    supplement_suffix: str = "_SI"  # added to supplementary-information PDFs ("" to disable)
 
 
 DEFAULT_CONFIG_TEXT = f"""\
 # paperwatch configuration
-# Folders to watch for new PDFs.
+# Folders to watch for new PDFs. End a folder with "/**" to also watch all its sub-folders,
+# e.g. "~/Documents/Projects/**" (there, only newly created or moved-in PDFs are handled).
 folders = ["{default_downloads().as_posix()}"]
 
 # File name template. Fields: {{author}} {{authors}} {{year}} {{title}} {{journal}} {{doi}} {{arxiv}}
@@ -105,6 +108,15 @@ title_search = true
 # ".paperwatchignore" in it (applies to all sub-folders too).
 # exclude = ["*.Rcheck", "_book", "*/generated/*"]
 exclude = []
+
+# When the same paper is already in the folder under its new name:
+#   "skip" -> leave the new copy as it is and say so in the log (default)
+#   "keep" -> rename it anyway as "Name (2).pdf"
+#   "move" -> rename it and move it into a "duplicates" sub-folder (nothing is ever deleted)
+duplicates = "skip"
+
+# Added to the name of supplementary-information PDFs ("" to disable).
+supplement_suffix = "_SI"
 """
 
 
@@ -117,11 +129,14 @@ def load(path: Optional[Path] = None) -> Config:
         data = tomllib.load(f)
     if "folders" in data:
         cfg.folders = [Path(p).expanduser() for p in data["folders"]]
-    for key in ("template", "max_length", "space", "ascii_only", "email", "title_search"):
+    for key in ("template", "max_length", "space", "ascii_only", "email", "title_search",
+                "duplicates", "supplement_suffix"):
         if key in data:
             setattr(cfg, key, data[key])
     if "exclude" in data:
         cfg.exclude = [str(x) for x in data["exclude"]]
+    if cfg.duplicates not in ("skip", "keep", "move"):
+        raise ValueError(f"duplicates must be skip, keep or move, not {cfg.duplicates!r}")
     if data.get("move_to"):
         cfg.move_to = Path(data["move_to"]).expanduser()
     return cfg

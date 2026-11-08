@@ -42,6 +42,26 @@ _PLOT_PRODUCER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Supplementary files start with a heading like "Supplementary Information for ...".
+_SUPPLEMENT_RE = re.compile(
+    r"\b(supplementary|supplemental|supporting|electronic supplementary)\s+"
+    r"(information|materials?|data|methods|text|appendix|appendices|figures?|tables?|notes?)\b",
+    re.IGNORECASE,
+)
+
+
+# Nature-family supplements print the paper's title followed by this sentence instead.
+_SUPPLEMENT_PHRASE_RE = re.compile(r"in the format provided by the\s+authors and unedited", re.IGNORECASE)
+
+
+def looks_like_supplement(page1: str) -> bool:
+    lines = [ln.strip() for ln in (page1 or "").splitlines() if ln.strip()]
+    head = " ".join(lines[:3])[:250]
+    if _SUPPLEMENT_RE.search(head):
+        return True
+    return bool(_SUPPLEMENT_PHRASE_RE.search(" ".join(lines)[:800]))
+
+
 # How many different DOIs / arXiv IDs from the page text we are willing to try.
 MAX_TEXT_CANDIDATES = 5
 
@@ -59,6 +79,7 @@ class Identifiers:
     text_dois: list[str] = field(default_factory=list)
     text_arxivs: list[str] = field(default_factory=list)
     text: str = ""
+    supplement: bool = False  # page 1 starts like a supplementary-information file
 
 
 def clean_doi(raw: str) -> str:
@@ -218,6 +239,15 @@ def identify(path: Path, max_pages: int = 2) -> Identifiers:
         ids.skip_reason = reason
         return ids
 
+    texts: list[str] = []
+    for i, page in enumerate(reader.pages[:max_pages]):
+        try:
+            texts.append(page.extract_text() or "")
+        except Exception as e:
+            log.debug("text extraction failed on page %d: %s", i + 1, e)
+            texts.append("")
+    ids.supplement = bool(texts) and looks_like_supplement(texts[0])
+
     for s in _metadata_strings(reader):
         doi = find_doi(s)
         if doi:
@@ -228,14 +258,6 @@ def identify(path: Path, max_pages: int = 2) -> Identifiers:
     if arx:
         ids.arxiv, ids.source = arx, "filename"
         return ids
-
-    texts: list[str] = []
-    for i, page in enumerate(reader.pages[:max_pages]):
-        try:
-            texts.append(page.extract_text() or "")
-        except Exception as e:
-            log.debug("text extraction failed on page %d: %s", i + 1, e)
-            texts.append("")
 
     if texts:
         arx = find_arxiv(texts[0], stamp_only=True)

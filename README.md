@@ -89,7 +89,7 @@ and Windows will warn the first time you run them.
 Linux `~/.config/paperwatch/config.toml`, Windows `%APPDATA%\paperwatch\config.toml`):
 
 ```toml
-folders = ["~/Downloads"]              # folders to watch
+folders = ["~/Downloads"]              # folders to watch; "~/Projects/**" = with sub-folders
 template = "{author}_{year}_{title}"   # file name template, see below
 space = " "                            # use "-" or "_" for names without spaces
 max_length = 150                       # longer names are cut at a word boundary
@@ -98,7 +98,23 @@ title_search = true                    # no DOI/arXiv ID? search Crossref by tit
 # email = "you@example.org"            # optional: use Crossref's faster "polite" pool
 # move_to = "~/Papers"                 # optional: also move renamed papers here
 exclude = []                           # glob patterns to leave alone, e.g. ["*.Rcheck", "_book"]
+duplicates = "skip"                    # same paper already there: "skip", "keep" (name (2).pdf) or "move"
+supplement_suffix = "_SI"              # added to supplementary-information PDFs ("" to disable)
 ```
+
+**Undo.** Every rename is logged. `paperwatch undo` puts back the names from the last
+`paperwatch rename` run (or the last file the watcher renamed); `paperwatch undo --list` shows
+what can be undone and `paperwatch undo --batch <id>` picks one. Use `-n` to preview. Undo never
+overwrites a file that has taken the old name since.
+
+**Duplicates and supplements.** If the paper is already in the folder under its new name,
+the new copy is left alone and the log says so (`duplicates = "skip"`). Supplementary-information
+PDFs get `_SI` at the end, so they don't collide with the paper itself.
+
+**Watching project folders.** End a folder with `/**` to watch it and every sub-folder,
+e.g. `folders = ["~/Downloads", "~/Documents/Projects/**"]`. In such folders only PDFs that are
+newly created or moved in are handled, so PDFs rebuilt in place (LaTeX, R Markdown) are left alone.
+On macOS the service may need access to Documents (System Settings → Privacy & Security).
 
 **Protecting your own drafts.** Put an empty file called `.paperwatchignore` in a folder
 (e.g. your manuscript folder) and paperwatch will never touch any PDF in it or its sub-folders.
