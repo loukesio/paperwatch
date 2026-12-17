@@ -478,3 +478,36 @@ def test_dry_run_writes_no_history(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "lookup", lambda *a_, **k: Paper(title="T", authors=["X"], year="2020"))
     core.process(a, Config(), dry_run=True)
     assert history.batches() == []
+
+
+def test_new_preprint_falls_back_to_biorxiv(monkeypatch):
+    def no_crossref(doi, email=None):
+        raise lookup.NotFound(doi)
+    asked = []
+    def rxiv(doi, email=None):
+        asked.append(doi)
+        if doi != "10.64898/2026.12.12.773582":
+            raise lookup.NotFound(doi)
+        return Paper(title="T", authors=["Dippel"], year="2026", journal="bioRxiv", doi=doi)
+    monkeypatch.setattr(lookup, "crossref_by_doi", no_crossref)
+    monkeypatch.setattr(lookup, "rxiv_by_doi", rxiv)
+    paper = lookup.lookup(doi="10.64898/2026.12.12.773582doi")
+    assert paper.authors == ["Dippel"] and paper.journal == "bioRxiv"
+    assert asked[-1] == "10.64898/2026.12.12.773582"
+
+
+def test_non_preprint_doi_does_not_ask_biorxiv(monkeypatch):
+    def no_crossref(doi, email=None):
+        raise lookup.NotFound(doi)
+    monkeypatch.setattr(lookup, "crossref_by_doi", no_crossref)
+    monkeypatch.setattr(lookup, "rxiv_by_doi", lambda *a, **k: pytest.fail("not a preprint DOI"))
+    with pytest.raises(lookup.NotFound):
+        lookup.lookup(doi="10.1038/s41586-020-2649-2")
+
+
+def test_rxiv_record_parsing():
+    rec = {"title": "Natural selection  and life history", "authors": "Dippel, M.; Harris, K.",
+           "doi": "10.64898/2026.12.12.773582", "date": "2026-12-15"}
+    p = lookup._rxiv_to_paper(rec, "biorxiv")
+    assert p.authors == ["Dippel", "Harris"] and p.year == "2026"
+    assert p.title == "Natural selection and life history" and p.journal == "bioRxiv"

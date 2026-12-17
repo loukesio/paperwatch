@@ -106,6 +106,36 @@ def crossref_by_doi(doi: str, email: Optional[str] = None) -> Paper:
     return _crossref_to_paper(data["message"])
 
 
+# bioRxiv / medRxiv DOI prefixes (10.64898 is the one they use since late 2025).
+# Crossref often only has a new preprint a week or so after it is posted, but
+# bioRxiv's own API has it the day it goes up.
+PREPRINT_PREFIXES = ("10.1101/", "10.64898/")
+
+
+def _rxiv_to_paper(rec: dict, server: str) -> Paper:
+    authors = [_family(a) for a in (rec.get("authors") or "").split(";") if a.strip()]
+    return Paper(
+        title=" ".join((rec.get("title") or "").split()),
+        authors=authors,
+        year=(rec.get("date") or "")[:4],
+        journal="medRxiv" if server == "medrxiv" else "bioRxiv",
+        doi=rec.get("doi", ""),
+    )
+
+
+def rxiv_by_doi(doi: str, email: Optional[str] = None) -> Paper:
+    """Look a bioRxiv / medRxiv DOI up in their own API (version 1 gives the posting year)."""
+    for server in ("biorxiv", "medrxiv"):
+        url = f"https://api.biorxiv.org/details/{server}/{doi}"
+        try:
+            records = json.loads(_get(url, email)).get("collection") or []
+        except NotFound:
+            continue
+        if records and records[0].get("title"):
+            return _rxiv_to_paper(records[0], server)
+    raise NotFound(doi)
+
+
 def arxiv_by_id(arxiv_id: str, email: Optional[str] = None) -> Paper:
     url = "https://export.arxiv.org/api/query?" + urllib.parse.urlencode(
         {"id_list": re.sub(r"v\d+$", "", arxiv_id), "max_results": 1}
@@ -183,11 +213,18 @@ def lookup(doi: Optional[str] = None, arxiv: Optional[str] = None,
         m = re.match(r"10\.48550/arxiv\.(.+)$", doi, re.IGNORECASE)
         if m:  # arXiv-issued DOI: arXiv has better metadata than Crossref here
             return arxiv_by_id(m.group(1), email)
-        for variant in _doi_variants(doi):
+        variants = list(_doi_variants(doi))
+        for variant in variants:
             try:
                 return crossref_by_doi(variant, email)
             except NotFound:
                 continue
+        for variant in variants:  # fresh preprints: not in Crossref yet
+            if variant.lower().startswith(PREPRINT_PREFIXES):
+                try:
+                    return rxiv_by_doi(variant, email)
+                except NotFound:
+                    continue
         raise NotFound(doi)
     if arxiv:
         return arxiv_by_id(arxiv, email)
